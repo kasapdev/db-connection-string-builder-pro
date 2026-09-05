@@ -59,10 +59,16 @@
      ================================================================= */
   function encPart(s) { return s === '' ? '' : encodeURIComponent(s); }
 
+  function maskFor(pass) {
+    // Dots of similar visual length to the real password (min 4).
+    var len = Math.max(4, String(pass || '').length);
+    return new Array(len + 1).join('•');
+  }
+
   function buildAuthority(user, pass, masked) {
     if (!user && !pass) return '';
     var authUser = encPart(user);
-    var authPass = pass ? (masked ? '••••••' : encPart(pass)) : '';
+    var authPass = pass ? (masked ? maskFor(pass) : encPart(pass)) : '';
     var out = authUser;
     if (pass) out += ':' + authPass;
     return out + '@';
@@ -125,7 +131,7 @@
 
     var params = [];
     if (user) params.push('user=' + encodeURIComponent(user));
-    if (pass) params.push('password=' + (masked ? '••••••' : encodeURIComponent(pass)));
+    if (pass) params.push('password=' + (masked ? maskFor(pass) : encodeURIComponent(pass)));
     var extra = buildParamsString(fieldParams.value).replace(/^\?/, '');
     if (extra) params.push(extra);
 

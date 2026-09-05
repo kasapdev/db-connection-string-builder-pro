@@ -163,8 +163,10 @@
     <section class="panel reverse-panel fade-in" aria-label="Parse an existing connection string">
       <h2 class="pane-title">Reverse mode — parse an existing connection string</h2>
       <p class="muted" style="margin-top:0">Paste a full connection string/URI and it will be parsed into the fields above, auto-detecting the driver.</p>
-      <div class="row wrap gap-3">
-        <input type="text" id="reverseInput" class="mono flex-1" spellcheck="false" autocomplete="off" placeholder="e.g. postgresql://app_user:s3cr3t@db.example.com:5432/my_app?sslmode=require">
+      <textarea id="reverseInput" class="mono" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
+        aria-label="Connection string to parse"
+        placeholder="e.g. postgresql://app_user:s3cr3t@db.example.com:5432/my_app?sslmode=require"></textarea>
+      <div class="row" style="margin-top:var(--space-3)">
         <button type="button" class="btn btn--sm" id="btnParse">Parse</button>
       </div>
       <p id="parseError" class="parse-error mono" hidden></p>
