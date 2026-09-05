@@ -1,6 +1,6 @@
 # DB Connection String Builder Pro
 
-[![CI](https://github.com/kasapdev/db-connection-string-builder-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kasapdev/db-connection-string-builder-pro/actions/workflows/ci.yml)
+[![CI](https://github.com/kasapdev/db-connection-string-builder-pro/actions/workflows/ci.yml/badge.svg)](https://github.com/kasapdev/db-connection-string-builder-pro/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE) ![Vanilla JS](https://img.shields.io/badge/Vanilla-JS-F7DF1E?logo=javascript&logoColor=black)
 
 Build and parse MySQL, PostgreSQL, MongoDB and Redis connection strings with correct URI syntax and safe URL-encoding — entirely offline.
 
