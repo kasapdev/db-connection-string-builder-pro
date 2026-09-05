@@ -201,6 +201,61 @@
   /* =================================================================
      REVERSE MODE — parse an existing connection string
      ================================================================= */
+  function safeDecode(s) {
+    try { return decodeURIComponent(s); } catch (e) { return s; }
+  }
+
+  /* Manual regex-based fallback for connection strings the WHATWG URL
+     constructor rejects outright. The clearest real-world case is a
+     multi-host MongoDB replica set string —
+     "mongodb://user:pass@h1:27017,h2:27018,h3:27019/db" — whose
+     comma-separated host:port list is not valid per the URL spec, so
+     `new URL()` throws "Invalid URL" even though it's a perfectly
+     legitimate connection string. Only the first host:port pair is kept,
+     since the form only has one host/port pair to populate. */
+  function regexParseConnectionString(str) {
+    var m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(?:([^@/?#]*)@)?([^/?#]*)(\/[^?#]*)?(\?[^#]*)?/.exec(str);
+    if (!m || !m[3]) throw new Error('Could not parse that string — check the URI syntax.');
+
+    var scheme = m[1].toLowerCase();
+    var userinfo = m[2] || '';
+    var hostPart = m[3];
+    var pathPart = m[4] || '';
+    var queryPart = m[5] || '';
+
+    var user = '', pass = '';
+    if (userinfo) {
+      var ci = userinfo.indexOf(':');
+      if (ci === -1) { user = safeDecode(userinfo); }
+      else { user = safeDecode(userinfo.slice(0, ci)); pass = safeDecode(userinfo.slice(ci + 1)); }
+    }
+
+    var hosts = hostPart.split(',');
+    var firstHost = hosts[0];
+    var host = firstHost, port = '';
+    var hp = /^(.*):(\d+)$/.exec(firstHost);
+    if (hp) { host = hp[1]; port = hp[2]; }
+
+    var database = pathPart && pathPart !== '/' ? safeDecode(pathPart.replace(/^\//, '')) : '';
+
+    var paramLines = [];
+    if (queryPart) {
+      queryPart.replace(/^\?/, '').split('&').forEach(function (pair) {
+        if (!pair) return;
+        var idx = pair.indexOf('=');
+        var k = idx === -1 ? pair : pair.slice(0, idx);
+        var v = idx === -1 ? '' : pair.slice(idx + 1);
+        paramLines.push(safeDecode(k) + '=' + safeDecode(v));
+      });
+    }
+
+    return {
+      scheme: scheme, host: host, port: port, database: database,
+      user: user, pass: pass, paramLines: paramLines,
+      multiHost: hosts.length > 1
+    };
+  }
+
   function parseConnectionString(raw) {
     var str = String(raw || '').trim();
     if (!str) throw new Error('Paste a connection string first.');
@@ -208,11 +263,35 @@
     var isJdbc = /^jdbc:/i.test(str);
     var working = isJdbc ? str.replace(/^jdbc:/i, '') : str;
 
-    var url;
-    try { url = new URL(working); }
-    catch (e) { throw new Error('Could not parse that string — check the URI syntax.'); }
+    var host, port, database, user, pass, paramLines, scheme, usedFallback = false, multiHost = false;
 
-    var scheme = url.protocol.replace(':', '').toLowerCase();
+    try {
+      var url = new URL(working);
+      scheme = url.protocol.replace(':', '').toLowerCase();
+      host = url.hostname || '';
+      port = url.port || '';
+      database = url.pathname && url.pathname !== '/' ? safeDecode(url.pathname.replace(/^\//, '')) : '';
+      user = url.username ? safeDecode(url.username) : '';
+      pass = url.password ? safeDecode(url.password) : '';
+      var qp = new URLSearchParams(url.search);
+      paramLines = [];
+      qp.forEach(function (v, k) { paramLines.push(k + '=' + v); });
+    } catch (e) {
+      // The URL constructor rejected this string outright (e.g. a
+      // comma-separated multi-host MongoDB replica set) — fall back to
+      // a manual regex parse instead of giving up.
+      var parsed = regexParseConnectionString(working);
+      usedFallback = true;
+      scheme = parsed.scheme;
+      host = parsed.host;
+      port = parsed.port;
+      database = parsed.database;
+      user = parsed.user;
+      pass = parsed.pass;
+      paramLines = parsed.paramLines;
+      multiHost = parsed.multiHost;
+    }
+
     var driver, mongoSrv = false, redisTls = false, pgAlias = false;
 
     if (scheme === 'mysql' || scheme === 'mysql2') driver = 'mysql';
@@ -221,26 +300,27 @@
     else if (scheme === 'redis' || scheme === 'rediss') { driver = 'redis'; redisTls = scheme === 'rediss'; }
     else throw new Error('Unrecognized scheme "' + scheme + '" — expected mysql, postgresql, mongodb or redis.');
 
-    var user = url.username ? decodeURIComponent(url.username) : '';
-    var pass = url.password ? decodeURIComponent(url.password) : '';
-    var qp = new URLSearchParams(url.search);
     var jdbcMysql = false;
-
     if (isJdbc && driver === 'mysql') {
       jdbcMysql = true;
-      if (qp.has('user')) { user = decodeURIComponent(qp.get('user')); qp.delete('user'); }
-      if (qp.has('password')) { pass = decodeURIComponent(qp.get('password')); qp.delete('password'); }
+      var keep = [];
+      paramLines.forEach(function (line) {
+        var idx = line.indexOf('=');
+        var k = idx === -1 ? line : line.slice(0, idx);
+        var v = idx === -1 ? '' : line.slice(idx + 1);
+        if (k === 'user') user = safeDecode(v);
+        else if (k === 'password') pass = safeDecode(v);
+        else keep.push(line);
+      });
+      paramLines = keep;
     }
 
-    var paramLines = [];
-    qp.forEach(function (v, k) { paramLines.push(k + '=' + v); });
-
-    fieldHost.value = url.hostname || '';
-    fieldPort.dataset.userEdited = url.port ? 'true' : 'false';
-    fieldPort.value = url.port || (mongoSrv ? '' : DRIVERS[driver].defaultPort);
-    fieldDatabase.value = url.pathname && url.pathname !== '/' ? decodeURIComponent(url.pathname.replace(/^\//, '')) : '';
-    fieldUsername.value = user;
-    fieldPassword.value = pass;
+    fieldHost.value = host || '';
+    fieldPort.dataset.userEdited = port ? 'true' : 'false';
+    fieldPort.value = port || (mongoSrv ? '' : DRIVERS[driver].defaultPort);
+    fieldDatabase.value = database || '';
+    fieldUsername.value = user || '';
+    fieldPassword.value = pass || '';
     fieldParams.value = paramLines.join('\n');
 
     optMongoSrv.checked = mongoSrv;
@@ -249,6 +329,10 @@
     optMysqlJdbc.checked = jdbcMysql;
 
     selectDriver(driver);
+
+    if (usedFallback && multiHost) {
+      WUS.toast('Multiple hosts detected — only the first host:port was kept', 'error');
+    }
   }
 
   btnParse.addEventListener('click', function () {
