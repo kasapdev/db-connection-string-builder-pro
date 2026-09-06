@@ -186,6 +186,7 @@
     for (var i = 0; i < btns.length; i++) {
       var isActive = btns[i].getAttribute('data-driver') === driver;
       btns[i].setAttribute('aria-selected', isActive ? 'true' : 'false');
+      btns[i].setAttribute('tabindex', isActive ? '0' : '-1');
       btns[i].classList.toggle('is-active', isActive);
     }
     updateFieldVisibility();
@@ -196,6 +197,26 @@
     var btn = e.target.closest('button[data-driver]');
     if (!btn) return;
     selectDriver(btn.getAttribute('data-driver'));
+  });
+
+  /* Roving-tabindex keyboard navigation for the driver tablist, per the
+     WAI-ARIA tabs pattern: Left/Right (and Up/Down) move between tabs,
+     Home/End jump to the first/last tab. Plain Tab/Shift+Tab still only
+     stops on the active tab, since inactive tabs carry tabindex="-1". */
+  driverTabs.addEventListener('keydown', function (e) {
+    var btn = e.target.closest('button[data-driver]');
+    if (!btn) return;
+    var btns = Array.prototype.slice.call(driverTabs.querySelectorAll('button[data-driver]'));
+    var idx = btns.indexOf(btn);
+    var next = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = btns[(idx + 1) % btns.length];
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = btns[(idx - 1 + btns.length) % btns.length];
+    else if (e.key === 'Home') next = btns[0];
+    else if (e.key === 'End') next = btns[btns.length - 1];
+    if (!next) return;
+    e.preventDefault();
+    selectDriver(next.getAttribute('data-driver'));
+    next.focus();
   });
 
   /* =================================================================
