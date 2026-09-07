@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#08090d">
-  <meta name="description" content="Build and parse MySQL, PostgreSQL, MongoDB and Redis connection strings with correct URI syntax and safe URL-encoding — fully offline.">
+  <meta name="description" content="Build and parse MySQL, PostgreSQL, MongoDB, Redis, Elasticsearch and RabbitMQ connection strings with correct URI syntax, SSL/TLS params, pooling options and safe URL-encoding — fully offline.">
   <title>DB Connection String Builder — Web Utility Suite</title>
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/css/base.css">
@@ -62,6 +62,8 @@
         <button type="button" role="tab" data-driver="postgresql" aria-selected="false" tabindex="-1">PostgreSQL</button>
         <button type="button" role="tab" data-driver="mongodb" aria-selected="false" tabindex="-1">MongoDB</button>
         <button type="button" role="tab" data-driver="redis" aria-selected="false" tabindex="-1">Redis</button>
+        <button type="button" role="tab" data-driver="elasticsearch" aria-selected="false" tabindex="-1">Elasticsearch</button>
+        <button type="button" role="tab" data-driver="amqp" aria-selected="false" tabindex="-1">RabbitMQ</button>
       </div>
     </section>
 
@@ -82,7 +84,7 @@
             </div>
           </div>
 
-          <div class="field">
+          <div class="field" id="fieldDatabaseWrap">
             <label for="fieldDatabase" id="fieldDatabaseLabel">Database name</label>
             <input type="text" id="fieldDatabase" placeholder="my_app" autocomplete="off" spellcheck="false">
           </div>
@@ -104,25 +106,152 @@
           </div>
 
           <!-- Driver-specific options -->
-          <label class="check" id="optMysqlWrap" hidden>
-            <span class="switch"><input type="checkbox" id="optMysqlJdbc"><span class="track"></span><span class="thumb"></span></span>
-            <span class="secondary">Also show JDBC form (<code class="mono">jdbc:mysql://…</code>)</span>
-          </label>
+          <div class="opt-group" id="optMysqlWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMysqlJdbc"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Also show JDBC form (<code class="mono">jdbc:mysql://…</code>)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMysqlSsl"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Require SSL/TLS (adds <code class="mono">?ssl-mode=REQUIRED</code>)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMysqlPool"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Add pool params (<code class="mono">mysql</code>/<code class="mono">mysql2</code> <code class="mono">createPool</code> query options)</span>
+            </label>
+            <div class="subfields" id="poolMysqlWrap" hidden>
+              <div class="row wrap gap-3">
+                <div class="field flex-1">
+                  <label for="poolMysqlConnectionLimit">Connection limit</label>
+                  <input type="number" id="poolMysqlConnectionLimit" min="1" placeholder="10" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolMysqlQueueLimit">Queue limit</label>
+                  <input type="number" id="poolMysqlQueueLimit" min="0" placeholder="0" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolMysqlWaitForConnections">Wait for connections</label>
+                  <input type="text" id="poolMysqlWaitForConnections" placeholder="true" autocomplete="off">
+                </div>
+              </div>
+            </div>
+          </div>
 
-          <label class="check" id="optPgWrap" hidden>
-            <span class="switch"><input type="checkbox" id="optPgAlias"><span class="track"></span><span class="thumb"></span></span>
-            <span class="secondary">Use <code class="mono">postgres://</code> alias instead of <code class="mono">postgresql://</code></span>
-          </label>
+          <div class="opt-group" id="optPgWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optPgAlias"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Use <code class="mono">postgres://</code> alias instead of <code class="mono">postgresql://</code></span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optPgSsl"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Require SSL/TLS (adds <code class="mono">?sslmode=require</code>)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optPgPool"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Add pooling &amp; timeout params (libpq / Prisma-style)</span>
+            </label>
+            <div class="subfields" id="poolPgWrap" hidden>
+              <div class="row wrap gap-3">
+                <div class="field flex-1">
+                  <label for="poolPgConnectTimeout">Connect timeout, s (libpq)</label>
+                  <input type="number" id="poolPgConnectTimeout" min="0" placeholder="10" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolPgConnectionLimit">Connection limit (Prisma)</label>
+                  <input type="number" id="poolPgConnectionLimit" min="1" placeholder="5" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolPgPoolTimeout">Pool timeout, s (Prisma)</label>
+                  <input type="number" id="poolPgPoolTimeout" min="0" placeholder="10" autocomplete="off">
+                </div>
+              </div>
+              <p class="note-inline">Postgres itself (libpq) doesn't pool via the URI — only <code class="mono">connect_timeout</code> is a real libpq parameter. The other two are Prisma's connection-URL convention.</p>
+            </div>
+          </div>
 
-          <label class="check" id="optMongoWrap" hidden>
-            <span class="switch"><input type="checkbox" id="optMongoSrv"><span class="track"></span><span class="thumb"></span></span>
-            <span class="secondary">Use <code class="mono">mongodb+srv://</code> (DNS seedlist, no port)</span>
-          </label>
+          <div class="opt-group" id="optMongoWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMongoSrv"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Use <code class="mono">mongodb+srv://</code> (DNS seedlist, no port)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMongoReplica"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Replica set (multiple hosts)</span>
+            </label>
+            <div class="subfields" id="replicaMongoWrap" hidden>
+              <div class="field">
+                <label for="fieldExtraHosts">Additional hosts <span class="muted">(one <code class="mono">host:port</code> per line)</span></label>
+                <textarea id="fieldExtraHosts" class="mono" rows="2" spellcheck="false" placeholder="mongo2.example.com:27017&#10;mongo3.example.com:27017"></textarea>
+              </div>
+              <div class="field">
+                <label for="fieldReplicaSetName">Replica set name</label>
+                <input type="text" id="fieldReplicaSetName" placeholder="rs0" autocomplete="off">
+              </div>
+            </div>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMongoSsl"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Require TLS (adds <code class="mono">?tls=true</code>)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optMongoPool"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Add pool params (MongoDB driver connection options)</span>
+            </label>
+            <div class="subfields" id="poolMongoWrap" hidden>
+              <div class="row wrap gap-3">
+                <div class="field flex-1">
+                  <label for="poolMongoMaxPoolSize">maxPoolSize</label>
+                  <input type="number" id="poolMongoMaxPoolSize" min="1" placeholder="100" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolMongoMinPoolSize">minPoolSize</label>
+                  <input type="number" id="poolMongoMinPoolSize" min="0" placeholder="0" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolMongoServerSelectionTimeoutMS">serverSelectionTimeoutMS</label>
+                  <input type="number" id="poolMongoServerSelectionTimeoutMS" min="0" placeholder="30000" autocomplete="off">
+                </div>
+              </div>
+            </div>
+          </div>
 
-          <label class="check" id="optRedisWrap" hidden>
-            <span class="switch"><input type="checkbox" id="optRedisTls"><span class="track"></span><span class="thumb"></span></span>
-            <span class="secondary">Use TLS (<code class="mono">rediss://</code>)</span>
-          </label>
+          <div class="opt-group" id="optRedisWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optRedisTls"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Use TLS (<code class="mono">rediss://</code>)</span>
+            </label>
+            <p class="note-inline">Redis clients (ioredis, node-redis) don't pool via the URI — pool at the application layer if you need one.</p>
+          </div>
+
+          <div class="opt-group" id="optEsWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optEsTls"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Use TLS (<code class="mono">https://</code> instead of <code class="mono">http://</code>)</span>
+            </label>
+            <p class="note-inline">Elasticsearch node URLs don't carry a database/index path or pool params — clients manage their own internal connection pool.</p>
+          </div>
+
+          <div class="opt-group" id="optAmqpWrap" hidden>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optAmqpTls"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Use TLS (<code class="mono">amqps://</code>, default port 5671)</span>
+            </label>
+            <label class="check">
+              <span class="switch"><input type="checkbox" id="optAmqpPool"><span class="track"></span><span class="thumb"></span></span>
+              <span class="secondary">Add connection tuning params (RabbitMQ URI query parameters)</span>
+            </label>
+            <div class="subfields" id="poolAmqpWrap" hidden>
+              <div class="row wrap gap-3">
+                <div class="field flex-1">
+                  <label for="poolAmqpHeartbeat">heartbeat, s</label>
+                  <input type="number" id="poolAmqpHeartbeat" min="0" placeholder="60" autocomplete="off">
+                </div>
+                <div class="field flex-1">
+                  <label for="poolAmqpConnectionTimeout">connection_timeout, ms</label>
+                  <input type="number" id="poolAmqpConnectionTimeout" min="0" placeholder="60000" autocomplete="off">
+                </div>
+              </div>
+            </div>
+          </div>
 
           <div class="field">
             <label for="fieldParams">Extra parameters <span class="muted">(one <code class="mono">key=value</code> per line)</span></label>
@@ -165,7 +294,7 @@
       <p class="muted" style="margin-top:0">Paste a full connection string/URI and it will be parsed into the fields above, auto-detecting the driver.</p>
       <textarea id="reverseInput" class="mono" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off"
         aria-label="Connection string to parse"
-        placeholder="e.g. postgresql://app_user:s3cr3t@db.example.com:5432/my_app?sslmode=require"></textarea>
+        placeholder="e.g. postgresql://app_user:s3cr3t@db.example.com:5432/my_app?sslmode=require&#10;or amqp://guest:guest@rabbit.example.com:5672/%2F&#10;or mongodb://u:p@h1:27017,h2:27017,h3:27017/my_app?replicaSet=rs0"></textarea>
       <div class="row" style="margin-top:var(--space-3)">
         <button type="button" class="btn btn--sm" id="btnParse">Parse</button>
       </div>

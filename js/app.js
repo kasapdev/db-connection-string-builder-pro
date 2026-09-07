@@ -1,7 +1,8 @@
 /* =====================================================================
    DB Connection String Builder Pro — app.js
-   Build & parse MySQL / PostgreSQL / MongoDB / Redis connection strings.
-   100% client-side. Classic script (no modules). Depends on window.WUS.
+   Build & parse MySQL / PostgreSQL / MongoDB / Redis / Elasticsearch /
+   RabbitMQ (AMQP) connection strings. 100% client-side. Classic script
+   (no modules). Depends on window.WUS.
    ===================================================================== */
 (function () {
   'use strict';
@@ -9,31 +10,89 @@
   var WUS = window.WUS;
   var STORE_KEY = 'dbconn.state';
 
+  /* =================================================================
+     DRIVER METADATA
+     Each driver's real-world URI shape, default port, and which of the
+     optional "SSL/TLS" and "pooling" mechanisms it genuinely supports.
+     Nothing here is invented — see README.md / TESTS.md for citations.
+     ================================================================= */
   var DRIVERS = {
-    mysql:      { label: 'MySQL',      scheme: 'mysql',      defaultPort: 3306,  dbLabel: 'Database name',        dbPlaceholder: 'my_app' },
-    postgresql: { label: 'PostgreSQL', scheme: 'postgresql', defaultPort: 5432,  dbLabel: 'Database name',        dbPlaceholder: 'my_app' },
-    mongodb:    { label: 'MongoDB',    scheme: 'mongodb',    defaultPort: 27017, dbLabel: 'Database name',        dbPlaceholder: 'my_app' },
-    redis:      { label: 'Redis',      scheme: 'redis',      defaultPort: 6379,  dbLabel: 'DB index (0–15)', dbPlaceholder: '0' }
+    mysql: {
+      label: 'MySQL', scheme: 'mysql', defaultPort: 3306,
+      hasDb: true, dbLabel: 'Database name', dbPlaceholder: 'my_app',
+      ssl: { kind: 'param', key: 'ssl-mode', value: 'REQUIRED' },
+      pool: {
+        fields: [
+          { key: 'connectionLimit' },
+          { key: 'queueLimit' },
+          { key: 'waitForConnections' }
+        ]
+      }
+    },
+    postgresql: {
+      label: 'PostgreSQL', scheme: 'postgresql', altScheme: 'postgres', defaultPort: 5432,
+      hasDb: true, dbLabel: 'Database name', dbPlaceholder: 'my_app',
+      ssl: { kind: 'param', key: 'sslmode', value: 'require' },
+      pool: {
+        fields: [
+          { key: 'connect_timeout' },
+          { key: 'connection_limit' },
+          { key: 'pool_timeout' }
+        ]
+      }
+    },
+    mongodb: {
+      label: 'MongoDB', scheme: 'mongodb', srvScheme: 'mongodb+srv', defaultPort: 27017,
+      hasDb: true, dbLabel: 'Database name', dbPlaceholder: 'my_app',
+      ssl: { kind: 'param', key: 'tls', value: 'true' },
+      pool: {
+        fields: [
+          { key: 'maxPoolSize' },
+          { key: 'minPoolSize' },
+          { key: 'serverSelectionTimeoutMS' }
+        ]
+      },
+      replicaSet: true
+    },
+    redis: {
+      label: 'Redis', scheme: 'redis', tlsScheme: 'rediss', defaultPort: 6379,
+      hasDb: true, dbLabel: 'DB index (0–15)', dbPlaceholder: '0',
+      ssl: { kind: 'scheme' },
+      pool: null
+    },
+    elasticsearch: {
+      label: 'Elasticsearch', scheme: 'http', tlsScheme: 'https', defaultPort: 9200,
+      hasDb: false,
+      ssl: { kind: 'scheme' },
+      pool: null
+    },
+    amqp: {
+      label: 'RabbitMQ', scheme: 'amqp', tlsScheme: 'amqps', defaultPort: 5672, tlsDefaultPort: 5671,
+      hasDb: true, dbLabel: 'Virtual host', dbPlaceholder: '/',
+      ssl: { kind: 'scheme' },
+      pool: {
+        fields: [
+          { key: 'heartbeat' },
+          { key: 'connection_timeout' }
+        ]
+      }
+    }
   };
 
   /* ----------------------------- DOM refs ---------------------------- */
   var driverTabs   = document.getElementById('driverTabs');
   var fieldHost    = document.getElementById('fieldHost');
   var fieldPort    = document.getElementById('fieldPort');
+  var fieldDatabaseWrap  = document.getElementById('fieldDatabaseWrap');
   var fieldDatabase= document.getElementById('fieldDatabase');
   var fieldDatabaseLabel = document.getElementById('fieldDatabaseLabel');
   var fieldUsername= document.getElementById('fieldUsername');
   var fieldPassword= document.getElementById('fieldPassword');
   var fieldParams  = document.getElementById('fieldParams');
+  var fieldExtraHosts = document.getElementById('fieldExtraHosts');
+  var fieldReplicaSetName = document.getElementById('fieldReplicaSetName');
 
-  var optMysqlWrap = document.getElementById('optMysqlWrap');
   var optMysqlJdbc = document.getElementById('optMysqlJdbc');
-  var optPgWrap    = document.getElementById('optPgWrap');
-  var optPgAlias   = document.getElementById('optPgAlias');
-  var optMongoWrap = document.getElementById('optMongoWrap');
-  var optMongoSrv  = document.getElementById('optMongoSrv');
-  var optRedisWrap = document.getElementById('optRedisWrap');
-  var optRedisTls  = document.getElementById('optRedisTls');
 
   var outputCode   = document.getElementById('outputCode');
   var btnRevealOutput = document.getElementById('btnRevealOutput');
@@ -48,6 +107,45 @@
   var reverseInput = document.getElementById('reverseInput');
   var btnParse     = document.getElementById('btnParse');
   var parseError   = document.getElementById('parseError');
+
+  /* Per-driver UI wiring, built generically from ids that follow the
+     convention opt<Prefix>Ssl / opt<Prefix>Pool / pool<Prefix><Field>,
+     where <Prefix> is the short id-friendly form used in index.html
+     (matches the driver name except for the two abbreviated ones). */
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+  /* Field keys are either camelCase (connectionLimit, maxPoolSize) or
+     snake_case (connect_timeout) depending on which driver's real docs
+     they come from — normalize either to PascalCase for id lookups. */
+  function toPascal(key) {
+    return key.split('_').map(cap).join('');
+  }
+  var ID_PREFIX = {
+    mysql: 'Mysql', postgresql: 'Pg', mongodb: 'Mongo',
+    redis: 'Redis', elasticsearch: 'Es', amqp: 'Amqp'
+  };
+
+  var DRIVER_UI = {};
+  Object.keys(DRIVERS).forEach(function (driver) {
+    var Prefix = ID_PREFIX[driver];
+    var cfg = DRIVERS[driver];
+    var ui = {
+      optWrap: document.getElementById('opt' + Prefix + 'Wrap'),
+      sslToggle: document.getElementById('opt' + Prefix + 'Ssl') || document.getElementById('opt' + Prefix + 'Tls'),
+      poolToggle: document.getElementById('opt' + Prefix + 'Pool'),
+      poolWrap: document.getElementById('pool' + Prefix + 'Wrap'),
+      poolInputs: {}
+    };
+    if (cfg.pool) {
+      cfg.pool.fields.forEach(function (f) {
+        ui.poolInputs[f.key] = document.getElementById('pool' + Prefix + toPascal(f.key));
+      });
+    }
+    DRIVER_UI[driver] = ui;
+  });
+  DRIVER_UI.mongodb.srvToggle = document.getElementById('optMongoSrv');
+  DRIVER_UI.mongodb.replicaToggle = document.getElementById('optMongoReplica');
+  DRIVER_UI.mongodb.replicaWrap = document.getElementById('replicaMongoWrap');
+  DRIVER_UI.postgresql.altToggle = document.getElementById('optPgAlias');
 
   var currentDriver = 'mysql';
   var revealed = false;
@@ -74,49 +172,116 @@
     return out + '@';
   }
 
-  function buildParamsString(text) {
-    var lines = String(text || '').split('\n');
+  /* =================================================================
+     SCHEME / PORT / HOST-LIST / PATH / QUERY BUILDING
+     ================================================================= */
+  function computeScheme(driver) {
+    var cfg = DRIVERS[driver];
+    if (driver === 'mongodb' && DRIVER_UI.mongodb.srvToggle.checked) return cfg.srvScheme;
+    if (cfg.ssl && cfg.ssl.kind === 'scheme' && DRIVER_UI[driver].sslToggle && DRIVER_UI[driver].sslToggle.checked) return cfg.tlsScheme;
+    if (cfg.altScheme && DRIVER_UI[driver].altToggle && DRIVER_UI[driver].altToggle.checked) return cfg.altScheme;
+    return cfg.scheme;
+  }
+
+  function defaultPortFor(driver, tlsOn) {
+    var cfg = DRIVERS[driver];
+    if (driver === 'amqp' && tlsOn && cfg.tlsDefaultPort) return cfg.tlsDefaultPort;
+    return cfg.defaultPort;
+  }
+
+  function effectiveDefaultPort(driver) {
+    var tlsOn = !!(DRIVER_UI[driver].sslToggle && DRIVER_UI[driver].sslToggle.checked);
+    return defaultPortFor(driver, tlsOn);
+  }
+
+  /* MongoDB replica set: comma-separated host:port list. The primary
+     host/port fields hold the first member; the "additional hosts"
+     textarea (one host[:port] per line — port defaults to 27017 when
+     omitted) supplies the rest. */
+  function buildMongoHostList(primaryHost, primaryPort) {
+    var list = [primaryHost + ':' + (primaryPort || String(DRIVERS.mongodb.defaultPort))];
+    var extra = String(fieldExtraHosts.value || '').split('\n')
+      .map(function (l) { return l.trim(); })
+      .filter(Boolean);
+    extra.forEach(function (line) {
+      list.push(/:\d+$/.test(line) ? line : line + ':' + String(DRIVERS.mongodb.defaultPort));
+    });
+    return list.join(',');
+  }
+
+  function buildPathPart(driver, cfg) {
+    if (!cfg.hasDb) return '';
+    var raw = fieldDatabase.value.trim();
+    // encodeURIComponent already escapes "/" to %2F, which is exactly the
+    // encoding RabbitMQ's URI spec requires for the vhost segment (the
+    // default vhost is literally named "/"), so no special-casing needed.
+    return raw ? '/' + encodeURIComponent(raw) : '';
+  }
+
+  function buildQueryString(driver, cfg) {
     var parts = [];
-    lines.forEach(function (line) {
+    var seenKeys = {};
+
+    function push(key, val) {
+      var lk = key.toLowerCase();
+      if (seenKeys[lk]) return;
+      seenKeys[lk] = true;
+      parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(String(val)));
+    }
+
+    if (cfg.ssl && cfg.ssl.kind === 'param' && DRIVER_UI[driver].sslToggle && DRIVER_UI[driver].sslToggle.checked) {
+      push(cfg.ssl.key, cfg.ssl.value);
+    }
+
+    if (driver === 'mongodb' && DRIVER_UI.mongodb.replicaToggle.checked) {
+      var rsName = fieldReplicaSetName.value.trim();
+      if (rsName) push('replicaSet', rsName);
+    }
+
+    if (cfg.pool && DRIVER_UI[driver].poolToggle && DRIVER_UI[driver].poolToggle.checked) {
+      cfg.pool.fields.forEach(function (f) {
+        var input = DRIVER_UI[driver].poolInputs[f.key];
+        var v = input ? input.value.trim() : '';
+        if (v) push(f.key, v);
+      });
+    }
+
+    String(fieldParams.value || '').split('\n').forEach(function (line) {
       line = line.trim();
       if (!line) return;
       var idx = line.indexOf('=');
-      var key = idx === -1 ? line : line.slice(0, idx);
-      var val = idx === -1 ? '' : line.slice(idx + 1);
-      key = key.trim();
-      val = val.trim();
+      var key = (idx === -1 ? line : line.slice(0, idx)).trim();
+      var val = (idx === -1 ? '' : line.slice(idx + 1)).trim();
       if (!key) return;
-      parts.push(encodeURIComponent(key) + '=' + encodeURIComponent(val));
+      push(key, val);
     });
-    return parts.length ? '?' + parts.join('&') : '';
-  }
 
-  /* =================================================================
-     SCHEME / STRING BUILDING
-     ================================================================= */
-  function computeScheme(driver) {
-    if (driver === 'mongodb' && optMongoSrv.checked) return 'mongodb+srv';
-    if (driver === 'redis' && optRedisTls.checked) return 'rediss';
-    if (driver === 'postgresql' && optPgAlias.checked) return 'postgres';
-    return DRIVERS[driver].scheme;
+    return parts.length ? '?' + parts.join('&') : '';
   }
 
   function buildMainString(masked) {
     var driver = currentDriver;
+    var cfg = DRIVERS[driver];
     var scheme = computeScheme(driver);
     var host = fieldHost.value.trim() || 'localhost';
     var port = fieldPort.value.trim();
-    var showPort = !(driver === 'mongodb' && optMongoSrv.checked);
-    var db = fieldDatabase.value.trim();
     var user = fieldUsername.value;
     var pass = fieldPassword.value;
 
     var auth = buildAuthority(user, pass, masked);
-    var portPart = (showPort && port) ? ':' + port : '';
-    var pathPart = db ? '/' + encodeURIComponent(db) : '';
-    var query = buildParamsString(fieldParams.value);
 
-    return scheme + '://' + auth + host + portPart + pathPart + query;
+    var hostPart;
+    if (driver === 'mongodb' && DRIVER_UI.mongodb.replicaToggle.checked) {
+      hostPart = buildMongoHostList(host, port);
+    } else {
+      var showPort = !(driver === 'mongodb' && DRIVER_UI.mongodb.srvToggle.checked);
+      hostPart = host + ((showPort && port) ? ':' + port : '');
+    }
+
+    var pathPart = buildPathPart(driver, cfg);
+    var query = buildQueryString(driver, cfg);
+
+    return scheme + '://' + auth + hostPart + pathPart + query;
   }
 
   function buildJdbcString(masked) {
@@ -132,7 +297,7 @@
     var params = [];
     if (user) params.push('user=' + encodeURIComponent(user));
     if (pass) params.push('password=' + (masked ? maskFor(pass) : encodeURIComponent(pass)));
-    var extra = buildParamsString(fieldParams.value).replace(/^\?/, '');
+    var extra = buildQueryString('mysql', DRIVERS.mysql).replace(/^\?/, '');
     if (extra) params.push(extra);
 
     var query = params.length ? '?' + params.join('&') : '';
@@ -143,19 +308,28 @@
      RENDER
      ================================================================= */
   function updateFieldVisibility() {
-    optMysqlWrap.hidden = currentDriver !== 'mysql';
-    optPgWrap.hidden = currentDriver !== 'postgresql';
-    optMongoWrap.hidden = currentDriver !== 'mongodb';
-    optRedisWrap.hidden = currentDriver !== 'redis';
+    Object.keys(DRIVER_UI).forEach(function (d) {
+      if (DRIVER_UI[d].optWrap) DRIVER_UI[d].optWrap.hidden = (currentDriver !== d);
+    });
 
     var cfg = DRIVERS[currentDriver];
-    fieldDatabaseLabel.textContent = cfg.dbLabel;
-    fieldDatabase.placeholder = cfg.dbPlaceholder;
+    fieldDatabaseWrap.hidden = !cfg.hasDb;
+    if (cfg.hasDb) {
+      fieldDatabaseLabel.textContent = cfg.dbLabel;
+      fieldDatabase.placeholder = cfg.dbPlaceholder;
+    }
 
     if (fieldPort.dataset.userEdited !== 'true') {
-      fieldPort.value = cfg.defaultPort;
+      fieldPort.value = effectiveDefaultPort(currentDriver);
     }
-    fieldPort.disabled = (currentDriver === 'mongodb' && optMongoSrv.checked);
+    fieldPort.disabled = (currentDriver === 'mongodb' && DRIVER_UI.mongodb.srvToggle.checked);
+
+    DRIVER_UI.mongodb.replicaWrap.hidden = !(currentDriver === 'mongodb' && DRIVER_UI.mongodb.replicaToggle.checked);
+
+    Object.keys(DRIVER_UI).forEach(function (d) {
+      var ui = DRIVER_UI[d];
+      if (ui.poolWrap) ui.poolWrap.hidden = !(ui.poolToggle && ui.poolToggle.checked);
+    });
   }
 
   function render() {
@@ -174,7 +348,7 @@
       lastSecondaryFull = '';
     }
 
-    persist();
+    persistDebounced();
   }
 
   /* =================================================================
@@ -232,8 +406,8 @@
      "mongodb://user:pass@h1:27017,h2:27018,h3:27019/db" — whose
      comma-separated host:port list is not valid per the URL spec, so
      `new URL()` throws "Invalid URL" even though it's a perfectly
-     legitimate connection string. Only the first host:port pair is kept,
-     since the form only has one host/port pair to populate. */
+     legitimate connection string. All hosts are kept (populating the
+     replica-set "additional hosts" field), not just the first. */
   function regexParseConnectionString(str) {
     var m = /^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(?:([^@/?#]*)@)?([^/?#]*)(\/[^?#]*)?(\?[^#]*)?/.exec(str);
     if (!m || !m[3]) throw new Error('Could not parse that string — check the URI syntax.');
@@ -273,7 +447,7 @@
     return {
       scheme: scheme, host: host, port: port, database: database,
       user: user, pass: pass, paramLines: paramLines,
-      multiHost: hosts.length > 1
+      multiHost: hosts.length > 1, hosts: hosts
     };
   }
 
@@ -284,7 +458,7 @@
     var isJdbc = /^jdbc:/i.test(str);
     var working = isJdbc ? str.replace(/^jdbc:/i, '') : str;
 
-    var host, port, database, user, pass, paramLines, scheme, usedFallback = false, multiHost = false;
+    var host, port, database, user, pass, paramLines, scheme, usedFallback = false, hostsList = null;
 
     try {
       var url = new URL(working);
@@ -310,16 +484,24 @@
       user = parsed.user;
       pass = parsed.pass;
       paramLines = parsed.paramLines;
-      multiHost = parsed.multiHost;
+      if (parsed.multiHost) hostsList = parsed.hosts;
     }
 
-    var driver, mongoSrv = false, redisTls = false, pgAlias = false;
+    var driver, mongoSrv = false, mongoReplica = false, tlsOn = false, pgAlias = false;
 
     if (scheme === 'mysql' || scheme === 'mysql2') driver = 'mysql';
     else if (scheme === 'postgresql' || scheme === 'postgres') { driver = 'postgresql'; pgAlias = scheme === 'postgres'; }
     else if (scheme === 'mongodb' || scheme === 'mongodb+srv') { driver = 'mongodb'; mongoSrv = scheme === 'mongodb+srv'; }
-    else if (scheme === 'redis' || scheme === 'rediss') { driver = 'redis'; redisTls = scheme === 'rediss'; }
-    else throw new Error('Unrecognized scheme "' + scheme + '" — expected mysql, postgresql, mongodb or redis.');
+    else if (scheme === 'redis' || scheme === 'rediss') { driver = 'redis'; tlsOn = scheme === 'rediss'; }
+    else if (scheme === 'http' || scheme === 'https') { driver = 'elasticsearch'; tlsOn = scheme === 'https'; }
+    else if (scheme === 'amqp' || scheme === 'amqps') { driver = 'amqp'; tlsOn = scheme === 'amqps'; }
+    else throw new Error('Unrecognized scheme "' + scheme + '" — expected mysql, postgresql, mongodb, redis, http(s) or amqp(s).');
+
+    if (driver === 'mongodb' && !mongoSrv && hostsList && hostsList.length > 1) {
+      mongoReplica = true;
+    } else if (usedFallback && hostsList && hostsList.length > 1) {
+      WUS.toast('Multiple hosts detected — only the first host:port was kept', 'error');
+    }
 
     var jdbcMysql = false;
     if (isJdbc && driver === 'mysql') {
@@ -336,24 +518,64 @@
       paramLines = keep;
     }
 
+    // Pull recognized SSL / pool / replicaSet params out of the free-text
+    // query params into their structured fields, so the form round-trips
+    // through the same UI a user would've used to build the string.
+    var cfg = DRIVERS[driver];
+    var sslFromParam = false;
+    var poolValues = {};
+    var replicaSetName = '';
+    var remaining = [];
+
+    paramLines.forEach(function (line) {
+      var idx = line.indexOf('=');
+      var k = idx === -1 ? line : line.slice(0, idx);
+      var v = idx === -1 ? '' : line.slice(idx + 1);
+
+      if (cfg.ssl && cfg.ssl.kind === 'param' && k.toLowerCase() === cfg.ssl.key.toLowerCase()) {
+        sslFromParam = true;
+        return;
+      }
+      if (driver === 'mongodb' && k === 'replicaSet') { replicaSetName = v; return; }
+      if (cfg.pool) {
+        var matched = cfg.pool.fields.filter(function (f) { return f.key === k; })[0];
+        if (matched) { poolValues[matched.key] = v; return; }
+      }
+      remaining.push(k + '=' + v);
+    });
+
     fieldHost.value = host || '';
     fieldPort.dataset.userEdited = port ? 'true' : 'false';
-    fieldPort.value = port || (mongoSrv ? '' : DRIVERS[driver].defaultPort);
-    fieldDatabase.value = database || '';
+    fieldPort.value = port || (mongoSrv ? '' : defaultPortFor(driver, tlsOn));
+    fieldDatabase.value = cfg.hasDb ? (database || '') : '';
     fieldUsername.value = user || '';
     fieldPassword.value = pass || '';
-    fieldParams.value = paramLines.join('\n');
+    fieldParams.value = remaining.join('\n');
 
-    optMongoSrv.checked = mongoSrv;
-    optRedisTls.checked = redisTls;
-    optPgAlias.checked = pgAlias;
+    if (driver === 'mongodb') {
+      DRIVER_UI.mongodb.srvToggle.checked = mongoSrv;
+      DRIVER_UI.mongodb.replicaToggle.checked = mongoReplica;
+      fieldReplicaSetName.value = replicaSetName;
+      fieldExtraHosts.value = (mongoReplica && hostsList) ? hostsList.slice(1).join('\n') : '';
+    }
+    if (driver === 'postgresql') DRIVER_UI.postgresql.altToggle.checked = pgAlias;
+
+    if (DRIVER_UI[driver].sslToggle) {
+      DRIVER_UI[driver].sslToggle.checked = (cfg.ssl.kind === 'scheme') ? tlsOn : sslFromParam;
+    }
+
+    if (cfg.pool) {
+      var anyPool = cfg.pool.fields.some(function (f) { return poolValues[f.key] !== undefined; });
+      DRIVER_UI[driver].poolToggle.checked = anyPool;
+      cfg.pool.fields.forEach(function (f) {
+        var input = DRIVER_UI[driver].poolInputs[f.key];
+        if (input) input.value = poolValues[f.key] !== undefined ? poolValues[f.key] : '';
+      });
+    }
+
     optMysqlJdbc.checked = jdbcMysql;
 
     selectDriver(driver);
-
-    if (usedFallback && multiHost) {
-      WUS.toast('Multiple hosts detected — only the first host:port was kept', 'error');
-    }
   }
 
   btnParse.addEventListener('click', function () {
@@ -404,6 +626,18 @@
      written to localStorage.
      ================================================================= */
   function persist() {
+    var poolState = {};
+    Object.keys(DRIVERS).forEach(function (d) {
+      var cfg = DRIVERS[d];
+      if (!cfg.pool) return;
+      var ui = DRIVER_UI[d];
+      var vals = {};
+      cfg.pool.fields.forEach(function (f) {
+        vals[f.key] = ui.poolInputs[f.key] ? ui.poolInputs[f.key].value : '';
+      });
+      poolState[d] = { enabled: !!(ui.poolToggle && ui.poolToggle.checked), values: vals };
+    });
+
     WUS.store.set(STORE_KEY, {
       driver: currentDriver,
       host: fieldHost.value,
@@ -413,9 +647,20 @@
       username: fieldUsername.value,
       params: fieldParams.value,
       optMysqlJdbc: optMysqlJdbc.checked,
-      optPgAlias: optPgAlias.checked,
-      optMongoSrv: optMongoSrv.checked,
-      optRedisTls: optRedisTls.checked
+      optPgAlias: DRIVER_UI.postgresql.altToggle.checked,
+      optMongoSrv: DRIVER_UI.mongodb.srvToggle.checked,
+      optMongoReplica: DRIVER_UI.mongodb.replicaToggle.checked,
+      extraHosts: fieldExtraHosts.value,
+      replicaSetName: fieldReplicaSetName.value,
+      sslToggles: {
+        mysql: DRIVER_UI.mysql.sslToggle.checked,
+        postgresql: DRIVER_UI.postgresql.sslToggle.checked,
+        mongodb: DRIVER_UI.mongodb.sslToggle.checked,
+        redis: DRIVER_UI.redis.sslToggle.checked,
+        elasticsearch: DRIVER_UI.elasticsearch.sslToggle.checked,
+        amqp: DRIVER_UI.amqp.sslToggle.checked
+      },
+      pool: poolState
     });
   }
   var persistDebounced = WUS.debounce(persist, 400);
@@ -428,10 +673,33 @@
     fieldDatabase.value = saved.database || '';
     fieldUsername.value = saved.username || '';
     fieldParams.value = saved.params || '';
+    fieldExtraHosts.value = saved.extraHosts || '';
+    fieldReplicaSetName.value = saved.replicaSetName || '';
     optMysqlJdbc.checked = !!saved.optMysqlJdbc;
-    optPgAlias.checked = !!saved.optPgAlias;
-    optMongoSrv.checked = !!saved.optMongoSrv;
-    optRedisTls.checked = !!saved.optRedisTls;
+    DRIVER_UI.postgresql.altToggle.checked = !!saved.optPgAlias;
+    DRIVER_UI.mongodb.srvToggle.checked = !!saved.optMongoSrv;
+    DRIVER_UI.mongodb.replicaToggle.checked = !!saved.optMongoReplica;
+
+    if (saved.sslToggles) {
+      Object.keys(saved.sslToggles).forEach(function (d) {
+        if (DRIVER_UI[d] && DRIVER_UI[d].sslToggle) DRIVER_UI[d].sslToggle.checked = !!saved.sslToggles[d];
+      });
+    }
+
+    if (saved.pool) {
+      Object.keys(saved.pool).forEach(function (d) {
+        var cfg = DRIVERS[d];
+        if (!cfg || !cfg.pool) return;
+        var ui = DRIVER_UI[d];
+        var st = saved.pool[d];
+        if (ui.poolToggle) ui.poolToggle.checked = !!st.enabled;
+        cfg.pool.fields.forEach(function (f) {
+          if (ui.poolInputs[f.key] && st.values && st.values[f.key] !== undefined) {
+            ui.poolInputs[f.key].value = st.values[f.key];
+          }
+        });
+      });
+    }
 
     if (saved.portUserEdited && saved.port) {
       fieldPort.dataset.userEdited = 'true';
@@ -482,7 +750,8 @@
   /* =================================================================
      WIRING
      ================================================================= */
-  [fieldHost, fieldDatabase, fieldUsername, fieldPassword, fieldParams].forEach(function (el) {
+  [fieldHost, fieldDatabase, fieldUsername, fieldPassword, fieldParams,
+   fieldExtraHosts, fieldReplicaSetName].forEach(function (el) {
     el.addEventListener('input', function () { persistDebounced(); render(); });
   });
 
@@ -492,12 +761,42 @@
     render();
   });
 
-  [optMysqlJdbc, optPgAlias, optRedisTls].forEach(function (el) {
+  [optMysqlJdbc].forEach(function (el) {
     el.addEventListener('change', function () { render(); });
   });
-  optMongoSrv.addEventListener('change', function () {
+
+  DRIVER_UI.postgresql.altToggle.addEventListener('change', function () { render(); });
+
+  DRIVER_UI.mongodb.srvToggle.addEventListener('change', function () {
+    if (DRIVER_UI.mongodb.srvToggle.checked && DRIVER_UI.mongodb.replicaToggle.checked) {
+      DRIVER_UI.mongodb.replicaToggle.checked = false;
+    }
     updateFieldVisibility();
     render();
+  });
+  DRIVER_UI.mongodb.replicaToggle.addEventListener('change', function () {
+    if (DRIVER_UI.mongodb.replicaToggle.checked && DRIVER_UI.mongodb.srvToggle.checked) {
+      DRIVER_UI.mongodb.srvToggle.checked = false;
+    }
+    updateFieldVisibility();
+    render();
+  });
+
+  Object.keys(DRIVER_UI).forEach(function (d) {
+    var ui = DRIVER_UI[d];
+    if (ui.sslToggle) {
+      ui.sslToggle.addEventListener('change', function () {
+        if (fieldPort.dataset.userEdited !== 'true') fieldPort.value = effectiveDefaultPort(d);
+        render();
+      });
+    }
+    if (ui.poolToggle) {
+      ui.poolToggle.addEventListener('change', function () { updateFieldVisibility(); render(); });
+    }
+    Object.keys(ui.poolInputs).forEach(function (k) {
+      var input = ui.poolInputs[k];
+      if (input) input.addEventListener('input', function () { persistDebounced(); render(); });
+    });
   });
 
   /* =================================================================

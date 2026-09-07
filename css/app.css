@@ -59,6 +59,31 @@
 .input-with-btn { display: flex; gap: var(--space-2); align-items: center; }
 .input-with-btn input { flex: 1; }
 
+/* ===================== Driver option groups ===================== */
+.opt-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+.subfields {
+  margin-left: 34px;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+.note-inline {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 /* ===================== Output ===================== */
 .output-code {
   margin: 0;
@@ -100,9 +125,16 @@ code.mono { font-family: var(--font-mono); font-size: 12.5px; background: var(--
 @media (max-width: 860px) {
   .build-grid { grid-template-columns: 1fr; }
 }
+@media (max-width: 960px) {
+  #driverTabs { flex-wrap: wrap; }
+  #driverTabs button { flex: 1 1 calc(33.33% - var(--space-2)); }
+}
 @media (max-width: 720px) {
   #statusBadge { display: none; }
-  #driverTabs { flex-wrap: wrap; }
+}
+@media (max-width: 480px) {
+  #driverTabs button { flex: 1 1 calc(50% - var(--space-2)); }
+  .subfields { margin-left: var(--space-2); }
 }
 @media (max-width: 460px) {
   .row.wrap.gap-3 > .field { width: 100% !important; }
